@@ -447,7 +447,15 @@ def cmd_gate(args: argparse.Namespace) -> int:
             ok = value >= limit - args.tolerance
         elif name == "margin_over_best_baseline":
             # The model's edge over the best baseline must not erode.
-            ok = value >= limit - abs(limit) * args.tolerance - 1e-9
+            #
+            # The tolerance is scaled to the *components*, not to the margin.
+            # The margin is a small difference between two larger numbers, so a
+            # relative tolerance on it is far stricter than the same tolerance
+            # on its inputs: CI caught overall_mase moving 0.9% across machines
+            # and that showed up as a 7.2% move in the margin, failing a gate
+            # that nothing had actually regressed.
+            scale = abs(recorded.get("best_baseline_mase") or limit or 1.0)
+            ok = value >= limit - scale * args.tolerance - 1e-9
         elif name == "best_baseline_mase":
             # Recorded for context; the baselines are deterministic, so a change
             # here means the data or the harness moved, not the model.

@@ -37,4 +37,10 @@ jobs:
         # refuses to compare metrics measured on a different panel.
         run: mandi-forecast synth --start 2021-01-01 --end 2026-12-20
       - name: Forecast quality must not regress
+        # HistGradientBoostingRegressor reduces floats in thread-dependent
+        # order, so its output shifts by ~1% when the core count changes.
+        # Pinning to one thread removes that source of drift; the gate's
+        # tolerances cover what remains.
+        env:
+          OMP_NUM_THREADS: "1"
         run: mandi-forecast gate

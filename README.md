@@ -402,7 +402,20 @@ mix — that is a product claim belonging in the results table with its caveats,
 in CI. Recorded numbers live in `eval/thresholds.json`.
 
 A quality gate on a non-reproducible number is a coin toss that blocks merges at random. This
-one works only because the panel is seeded and the fit has a fixed `random_state`.
+one works because the panel is seeded and the fit has a fixed `random_state` — but only up to
+a point, and the first CI run on a Linux runner is what established where that point is:
+
+- The **baselines reproduced exactly**, to all sixteen digits. They are pure pandas.
+- **`overall_mase` moved 0.9%** (0.4781 → 0.4826). `HistGradientBoostingRegressor` sums floats
+  in thread-dependent order, so its output shifts when the core count does. CI now pins
+  `OMP_NUM_THREADS=1`.
+- The gate **failed anyway**, on `margin_over_best_baseline` — because the margin is a small
+  difference between two larger numbers, so a 0.9% move in one component became a 7.2% move in
+  the margin. Applying the same relative tolerance to a derived difference as to its inputs is
+  simply wrong; the tolerance on the margin is now scaled to the components.
+
+So "deterministic" meant "deterministic on one machine". Worth knowing before building a merge
+gate on it.
 
 ---
 
