@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Secrets - never commit
+.env
+
+# Data and artefacts are reproducible from `synth` / `ingest` / `train`;
+# they do not belong in git. Note this is the whole of data/, not just data/raw:
+# the synthetic store alone is ~1,200 partition directories.
+data/
+models/
+reports/
+*.parquet
+*.joblib
