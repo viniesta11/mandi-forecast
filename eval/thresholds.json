@@ -16,10 +16,10 @@
     "rows": 21847
   },
   "metrics": {
-    "overall_mase": 0.6161080687568916,
-    "overall_mae": 86.82925059530572,
-    "best_baseline_mase": 0.7100573888007067,
-    "margin_over_best_baseline": 0.09394932004381507,
-    "interval_coverage": 0.823170731707317
+    "overall_mase": 0.4780972578828741,
+    "overall_mae": 80.84620980924517,
+    "best_baseline_mase": 0.5401903858459558,
+    "margin_over_best_baseline": 0.062093127963081696,
+    "interval_coverage": 0.8353658536585366
   }
 }

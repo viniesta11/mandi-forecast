@@ -44,6 +44,26 @@ Every command that reads price data prints its source in the first line, and syn
 stores are marked `<<< SYNTHETIC DATA`. A simulated number that does not announce itself is
 the most damaging thing a repo like this can emit.
 
+`forecast` output looks like this:
+
+```
+   market commodity     origin  horizon target_date  predicted  lower  upper
+Lasalgaon     Onion 2026-12-19        1  2026-12-20       1604   1555   1722
+Lasalgaon     Onion 2026-12-19        7  2026-12-26       1587   1376   1779
+     Pune     Onion 2026-12-20        1  2026-12-21       1838   1750   1942
+     Pune     Onion 2026-12-20        7  2026-12-27       1809   1569   2095
+  Solapur     Onion 2026-12-19        1  2026-12-20       1155   1117   1239
+  Solapur     Onion 2026-12-19        7  2026-12-26       1144    999   1270
+
+prices in Rs/quintal. Bundle 20261222T153232Z, trained 2021-01-01 .. 2026-12-12 on source=synthetic.
+```
+
+Two things in that output are deliberate. **Pune's origin is a day later than the other two**,
+because each series is forecast from *its own* last quote — a market that has not reported for
+three days has a three-day-old origin, and pretending otherwise would silently shift every
+horizon. And the interval widens with horizon, from about ±5% at h=1 to ±12% at h=7, which is
+what a calibrated interval should do.
+
 To use real data, register a free key at [data.gov.in](https://data.gov.in), copy
 `.env.example` to `.env`, then:
 
@@ -70,62 +90,64 @@ mandi-forecast backtest --horizons 1 2 3 7 --origins 16 --step 21 --min-train-da
 
 | model | MAE (₹/qtl) | MAPE | WAPE | **MASE** |
 |---|---:|---:|---:|---:|
-| **gbdt_residual** | **114.0** | **4.68%** | **4.31%** | **0.922** |
-| naive | 131.1 | 5.32% | 4.96% | 1.054 |
-| gbdt_level | 131.8 | 4.94% | 4.99% | 1.063 |
-| drift_28 | 134.4 | 5.48% | 5.08% | 1.082 |
-| rolling_mean_7 | 145.1 | 6.11% | 5.49% | 1.120 |
-| seasonal_naive | 172.4 | 7.30% | 6.52% | 1.308 |
+| **gbdt_residual** | **105.3** | **4.66%** | **4.24%** | **0.672** |
+| gbdt_level | 114.0 | 4.94% | 4.59% | 0.719 |
+| naive | 123.5 | 5.35% | 4.98% | 0.788 |
+| drift_28 | 130.1 | 5.57% | 5.25% | 0.828 |
+| rolling_mean_7 | 141.9 | 6.17% | 5.72% | 0.888 |
+| seasonal_naive | 168.4 | 7.35% | 6.79% | 1.056 |
 
-So the model beats the best baseline by **13% in MASE** — not 40%, and the difference between
-those two numbers is the whole reason this section exists. An earlier version of this backtest
-reported MASE 0.547, a 31% margin. That number was wrong: every origin in it landed on a
-Saturday, the single best trading day in the panel, inside one six-month window. The bug is
-described below.
+The model beats the best baseline by **15% in MASE**. Note what the two gradient-boosting rows
+show: predicting the price *level* gives 0.719, predicting the *departure from the last price*
+gives 0.672. Most of the difference between a mediocre model and a decent one here was a
+change in what the target is, not in the algorithm.
 
 ### By horizon
 
 | model | h=1 | h=2 | h=3 | h=7 |
 |---|---:|---:|---:|---:|
-| **gbdt_residual** | **0.618** | **0.697** | **0.809** | **1.430** |
-| naive | 0.730 | 0.894 | 1.023 | 1.460 |
-| drift_28 | 0.721 | 0.880 | 0.979 | 1.609 |
-| gbdt_level | 0.894 | 0.720 | 1.006 | 1.515 |
-| rolling_mean_7 | 0.827 | 0.963 | 1.142 | 1.457 |
-| seasonal_naive | 1.333 | 1.152 | 1.243 | 1.460 |
+| **gbdt_residual** | **0.472** | **0.545** | **0.674** | **0.943** |
+| gbdt_level | 0.517 | 0.593 | 0.730 | 0.981 |
+| naive | 0.550 | 0.731 | 0.823 | 1.001 |
+| drift_28 | 0.560 | 0.742 | 0.820 | 1.123 |
+| rolling_mean_7 | 0.656 | 0.805 | 0.947 | 1.095 |
+| seasonal_naive | 1.009 | 1.112 | 1.117 | 1.001 |
 
-The model wins at every horizon. But read the h=7 column: **everything is above 1.43.** Seven
-days out, on this panel, nothing beats an in-sample seasonal naive forecast, and the model's
-2% edge over naive there is not worth an on-call rotation. The product promises next-7-day
-forecasts; the honest version of that promise is that days 1-3 are useful and day 7 is a
-wide interval around the last price.
+The model wins at every horizon, but the margin decays fast: **14% over naive at h=1, 6% at
+h=7**. Read the h=7 column honestly — a one-line `naive` rule scores 1.001 and the model
+scores 0.943. Both are roughly as good as an in-sample seasonal naive forecast, which is to
+say neither is much use. The product promises next-7-day forecasts; the defensible version is
+that days 1-3 carry real signal and day 7 is mostly a well-sized interval around the last
+price.
 
 ### By commodity
 
 | model | Onion | Potato | Soyabean | Tomato |
 |---|---:|---:|---:|---:|
-| **gbdt_residual** | **0.972** | **0.677** | **0.830** | **1.209** |
-| naive | 1.144 | 0.797 | 0.980 | 1.295 |
-| drift_28 | 1.101 | 0.847 | 0.981 | 1.400 |
-| gbdt_level | 1.021 | 0.678 | 0.924 | 1.628 |
+| **gbdt_residual** | **0.495** | 0.614 | **0.654** | **0.925** |
+| gbdt_level | 0.548 | **0.612** | 0.732 | 0.984 |
+| naive | 0.598 | 0.716 | 0.824 | 1.015 |
+| drift_28 | 0.599 | 0.736 | 0.878 | 1.099 |
 
-Tomato is where the whole field fails: the model is the best of six and still at 1.209, worse
-than doing nothing clever. That is the commodity with the shortest shelf life and the most
-violent swings, and it is exactly the one a buyer most wants forecast.
+Tomato is where the field struggles: every method sits near or above 1.00, and the model's
+0.925 is the best of six rather than a good number. It has the shortest shelf life and the
+most violent swings, and it is the commodity a buyer most wants forecast. On potato the level
+model is marginally ahead (0.612 against 0.614) — a difference well inside the noise of 627
+observations, and reported rather than rounded away.
 
 ### The finding I would lead with in an interview
 
-Per origin, the model beat the best baseline in **10 of 16** origins — and the *median* origin
-slightly favours the baseline (0.812 against 0.796).
+Per origin, the model beat the best baseline in **9 of 16** origins, and the *median* origin is
+a dead heat: **0.616 against 0.619**.
 
-The overall win therefore does not come from being a bit better everywhere. It comes from the
-hard origins: 2022-09-10 (0.805 against 1.119), 2024-07-08 (1.507 against 1.603), 2026-12-12
-(0.819 against 1.065). In calm periods the model and a one-line rule are a wash; when the
-series turns, the model degrades less.
+So the 15% overall margin does not come from being slightly better everywhere. It comes from
+the hard origins — 2024-07-08 (1.443 against 1.585), 2026-12-12 (0.492 against 0.746),
+2022-09-10 (0.631 against 0.826). In calm periods the model and a one-line rule are
+indistinguishable; when a series turns, the model degrades less.
 
 **That changes what the thing is for.** It is not an accuracy improvement, it is variance
-reduction in the weeks that cost money — which is a better product argument than the mean MASE,
-and one the mean MASE actively hides.
+reduction in the weeks that cost money — a better product argument than the mean MASE, and one
+the mean MASE actively hides.
 
 ### Prediction intervals, before and after conformalization
 
@@ -133,18 +155,21 @@ Nominal 80% interval, same 16 origins, same horizons:
 
 | | overall | h=1 | h=2 | h=3 | h=7 | mean width |
 |---|---:|---:|---:|---:|---:|---:|
-| raw quantile regression | 0.716 | 0.753 | 0.732 | 0.694 | 0.691 | 11.4% of price |
-| **+ conformal (CQR)** | **0.828** | 0.849 | 0.863 | 0.810 | 0.796 | 14.3% of price |
+| raw quantile regression | 0.676 | 0.699 | 0.712 | 0.646 | 0.652 | 11.4% of price |
+| **+ conformal (CQR)** | **0.783** | 0.767 | 0.804 | 0.728 | 0.823 | 14.3% of price |
 
-An "80%" interval covering 71.6% is not conservative, it is false — and the breach alarm's
+An "80%" interval covering 67.6% is not conservative, it is false — and the breach alarm's
 entire null hypothesis is that the nominal rate is real, so an uncalibrated interval breaks
-the monitoring as well as the forecast. After CQR the interval is slightly conservative and
-tightens correctly with horizon (8.2% of price at h=1, 22.0% at h=7).
+the monitoring as well as the forecast.
 
-The residual model reaches the same coverage as the level model with a **narrower** interval
-(14.3% of price against 17.1%) — predicting a departure from the last price leaves less for
-the interval to absorb.
+CQR closes most of that gap but **not all of it: 78.3% against a nominal 80%, and h=3 is still
+down at 72.8%.** CQR guarantees marginal coverage *given an exchangeable calibration set*, and
+a calibration window drawn from the three weeks before the origin is not exchangeable with the
+test window when the level is moving. Reported as a residual defect rather than declared
+fixed; the next step is a per-horizon offset instead of one shared across horizons.
 
+The level model is better calibrated (0.804) but pays 19% in width (17.0% of price against
+14.3%) — predicting a departure from the last price leaves less for the interval to absorb.
 
 ---
 
@@ -198,11 +223,15 @@ stable stretch of history into two windows of the size the monitor will really u
 takes a high quantile of the PSI that sampling noise alone produces.
 
 Measured on this panel at a 60-day window (`mandi-forecast drift --window 60`), the median
-calibrated threshold is **1.609** against the conventional **0.25**. On a period in which
-nothing changed, **21 of 32 features exceed 0.25** — `ret_28` at 0.69, `roll28_min` at 0.53,
-`rel_to_mean28` at 0.43, and so on down — while **0 of 32** exceed their calibrated
-thresholds. Two thirds of the feature set alarming at once, on quiet data, is precisely how a
-monitor gets switched off in week one.
+calibrated threshold is **1.597** against the conventional **0.25**. Comparing the last 60 days
+against earlier history, **22 of 32 features exceed 0.25** while only **3 of 32** exceed their
+calibrated thresholds — `roll7_max` (1.74 against a threshold of 1.64), `lag_21` (1.67 against
+1.55) and `lag_28` (1.64 against 1.46), all of which are the same genuine level shift seen
+through different windows.
+
+That is the difference the calibration buys: 22 alarms become 3, and the 3 point at one real
+event instead of being buried among nineteen that mean nothing. Two thirds of a feature set
+alarming at once is precisely how a monitor gets switched off in week one.
 
 ### …and an alarm that has actually gone off
 
@@ -231,7 +260,7 @@ mandi-forecast monitor --predictions reports/predictions.parquet
 | **Direct multi-horizon, not recursive** | One model per horizon. Recursive forecasting compounds its own error and makes day 7 depend on day 1's bias in a way the metrics table never shows. | *H* models instead of one. Upside: each horizon gets its own feature importances. |
 | **Target is the log *ratio* to the naive forecast** | Predicting zero *is* the naive forecast, so the model only learns the departure from it. The baseline becomes a floor rather than a competitor. | One more concept to explain. See the before/after in the results table. |
 | **Absolute-error loss on the log scale** | Fits the conditional *median*; `exp` is monotone, so the back-transform is the median on the rupee scale too — which is the MAE-optimal point forecast, matching what the metrics table reports. Squared error would fit the mean, whose back-transform is biased low. | Slightly slower convergence than squared error. |
-| **Conformalized intervals (CQR)** | Two quantile regressions fitted on the data they are scored against are optimistically narrow. Measured: 71.6% coverage for a nominal 80% interval. CQR is distribution-free and calibrated by construction. | 20% of training rows held out for calibration (by **date**, never at random). |
+| **Conformalized intervals (CQR)** | Two quantile regressions fitted on the data they are scored against are optimistically narrow. Measured: 67.6% coverage for a nominal 80% interval. | 20% of training rows held out for calibration (by **date**, never at random). Gets to 78.3%, not 80% — the calibration window is not exchangeable with the test window when the level moves. |
 | **Closed-market days stay missing** | A forward-filled Sunday teaches the model that prices are flat on Sundays, and then the Monday lag — the one that matters, because Monday carries the weekend's arrivals — is computed against an invented number. | Missing values everywhere. GBDT handles them natively; `days_since_last_obs` carries the staleness explicitly. |
 | **Festivals stored as dates, features as signed distance** | Diwali fell on 31 Oct 2024 and 20 Oct 2025. A `month` feature averages pre-Diwali and post-Diwali demand into one coefficient. "Three days before a festival" is the same feature value in every year. | A table that needs maintaining. A signed distance degrades gracefully: a date wrong by one day shifts the feature by one, where a one-hot flag is simply false on the day it matters. |
 | **Partition-by-date store, manifest per partition** | Idempotency comes free — re-ingesting a day replaces its partition wholesale, so running the daily job twice cannot duplicate a row. | More small files. The manifest also catches interrupted writes, which a single big file would not. |
@@ -292,10 +321,10 @@ Listed because the interesting part of a project is not the code that worked.
    impossible. That impossibility is what exposed it. Origins are now drawn from days with
    real coverage and spread evenly across the whole window; the honest margin is 13%.
 
-4. **A nominal 80% interval covering 71.6%.** Not a rounding issue: the breach alarm assumes
+4. **A nominal 80% interval covering 67.6%.** Not a rounding issue: the breach alarm assumes
    the nominal rate is real, so an uncalibrated interval poisons the monitoring as well as
-   the forecast. Fixed with CQR — coverage 82.8%, and the residual model gets there with a
-   *narrower* interval than the level model (14.3% of price against 17.1%).
+   the forecast. CQR takes it to 78.3% — closer, and still short, which the results section
+   says out loud rather than rounding to "calibrated".
 
 5. **A horizon scored on two rows.** Falls out of the same family: with no minimum on test
    rows, a cell could be "measured" on a handful of forecasts and reported to three decimal
@@ -307,6 +336,20 @@ Listed because the interesting part of a project is not the code that worked.
 
 7. **A CI gate that refused to create the file it exists to create.** `gate --record` bailed
    out when the thresholds file was absent — which is exactly when you run it.
+
+8. **A synthetic panel that no metric could see was wrong.** The generator used a pure
+   cumulative random walk, so over six years the twelve series drifted apart without bound.
+   The first forecast I actually looked at priced tomato at ₹12,295/quintal in Pune next to
+   ₹360 in Solapur **on the same day** — a 34× spread for one commodity across three markets
+   in one state, which is not a thing that happens.
+
+   The uncomfortable part is that **every metric in the project was blind to it.** MASE is
+   per-series and scale-free precisely so commodities at different price levels can be
+   compared, and that is exactly what stopped it noticing. No test failed, no gate tripped;
+   it took reading one page of output. The walk is now mean-reverting AR(1) with a
+   commodity-wide common factor shared across markets, and the worst cross-market spread
+   anywhere in the panel is 2.5× for onion, 1.6× for potato and soyabean, 4.6× for tomato.
+   Every number above was re-measured afterwards.
 
 ---
 

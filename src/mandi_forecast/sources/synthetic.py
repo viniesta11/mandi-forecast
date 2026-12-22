@@ -20,7 +20,23 @@ reports beating it by 40% is lying. The series here are therefore:
 ``log price = level + random walk + annual season + day-of-week + monsoon
 + festival demand + rare shock``
 
-The random walk supplies the persistence, so a naive forecast is genuinely good.
+The latent level has two parts, and both matter for realism.
+
+It is **mean-reverting** (AR(1), ``WALK_PHI``) rather than a pure random walk.
+The first version was a pure cumulative sum, and over six years the twelve
+series drifted arbitrarily far apart -- the forecast output showed tomato at
+Rs 12,295/quintal in Pune next to Rs 360 in Solapur on the same day, a 34x
+spread for one commodity across three markets in one state. Mean reversion keeps
+the persistence that makes naive strong while bounding the level.
+
+It is also **split into a commodity-wide component and a market-local one**
+(``COMMON_SHARE``). Markets in one state share a growing season, a monsoon and a
+road network, so a supply shock moves all of them together and only the local
+basis differs. Treating the markets as independent walks was what let the
+spread blow out in the first place; with a common factor, cross-market spread
+stays in the 1-3x range that these commodities actually trade in.
+
+The walk supplies the persistence, so a naive forecast is genuinely good.
 The seasonal, festival and monsoon terms are the only *learnable* structure, so a
 model can beat naive -- but modestly, by the amount that structure is worth. That
 is the point: the synthetic panel is tuned so the honest answer is "a few per
@@ -53,7 +69,7 @@ class CommoditySpec:
     base_price: float          # Rs per quintal
     annual_amplitude: float    # log-scale amplitude of the harvest/lean cycle
     harvest_doy: int           # day of year of the seasonal trough (glut)
-    walk_sigma: float          # daily log-scale random-walk innovation
+    walk_sigma: float          # daily log-scale innovation of the AR(1) walk
     festival_lift: float       # log-scale demand bump near a festival
     monsoon_lift: float        # log-scale effect during the monsoon
     shock_rate: float          # probability per day of a price shock
@@ -78,6 +94,16 @@ MARKETS: tuple[tuple[str, str, str, float], ...] = (
     ("Maharashtra", "Pune", "Pune", 1.09),
     ("Maharashtra", "Solapur", "Solapur", 0.95),
 )
+
+#: AR(1) coefficient of the latent level. Near 1 for strong persistence, strictly
+#: below 1 so the level cannot wander without bound: stationary sd is
+#: sigma / sqrt(1 - phi**2), so 0.998 with sigma 0.03 gives roughly +/-0.47 in
+#: logs, i.e. a level that ranges over about 0.4x to 2.5x of base.
+WALK_PHI = 0.998
+
+#: Share of the latent level's variance that is common to every market quoting
+#: the same commodity. The remainder is market-local basis.
+COMMON_SHARE = 0.75
 
 #: Day-of-week effect on log price. Monday carries the weekend's backlog of
 #: arrivals, so prices soften; Saturday thins out and firms.
@@ -132,6 +158,22 @@ def generate_panel(
     monsoon = monsoon_day_offset(dates).to_numpy()
     n = len(dates)
 
+    def ar1(innovations: np.ndarray) -> np.ndarray:
+        out = np.empty(len(innovations))
+        level = 0.0
+        for i, shock in enumerate(innovations):
+            level = WALK_PHI * level + shock
+            out[i] = level
+        return out - out.mean()
+
+    # One commodity-wide level per commodity, shared by every market. Drawn from
+    # its own stream so that adding a market cannot change it.
+    common: dict[int, np.ndarray] = {}
+    for commodity_index, spec in enumerate(commodities):
+        rng_common = np.random.default_rng([seed, 9_999, commodity_index])
+        sigma = spec.walk_sigma * np.sqrt(COMMON_SHARE)
+        common[commodity_index] = ar1(rng_common.normal(0.0, sigma, n))
+
     rows: list[pd.DataFrame] = []
     for market_index, (state, district, market, level_mult) in enumerate(markets):
         for commodity_index, spec in enumerate(commodities):
@@ -139,8 +181,8 @@ def generate_panel(
             # does not change any existing series' numbers.
             rng = np.random.default_rng([seed, market_index, commodity_index])
 
-            walk = np.cumsum(rng.normal(0.0, spec.walk_sigma, n))
-            walk -= walk.mean()  # keep the level where the spec put it
+            local_sigma = spec.walk_sigma * np.sqrt(1 - COMMON_SHARE)
+            walk = common[commodity_index] + ar1(rng.normal(0.0, local_sigma, n))
 
             shock_hits = rng.random(n) < spec.shock_rate
             shock_size = rng.normal(0.0, spec.shock_sigma, n) * shock_hits
